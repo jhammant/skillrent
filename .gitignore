@@ -1,0 +1,6 @@
+node_modules/
+.skillrent/
+*.jsonl
+!test/fixtures/*.jsonl
+reports/
+.DS_Store
