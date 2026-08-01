@@ -94,12 +94,58 @@ ratio `CE = ΔP/ρ`. `CE` sign-breaks when `ρ < 0`: in the source data it ranke
 the single best skill (+30pp for 34.8% **fewer** tokens) worst of all winners,
 because a negative denominator flips the ordering.
 
+## How it decides
+
+```mermaid
+flowchart TD
+    A[a skill] --> B["<b>audit</b> — static pass<br/>provenance · size · pinned specifics<br/><i>0 runs</i>"]
+    B --> C{"is ρ known?"}
+    C -- no --> D["report it as <b>UNMEASURED</b><br/>and say what would measure it"]
+    C -- yes --> E["<b>economics</b><br/>Δ* = p₀·ρ  vs  H = 1−p₀<br/><i>0 runs</i>"]
+    E --> F{"ρ &gt; (1−p₀)/p₀ ?"}
+    F -- yes --> G["<b>CONDEMNED</b><br/>no achievable gain repays the cost"]
+    F -- no --> H["<b>power</b> — what could this<br/>design even detect?<br/><i>0 runs</i>"]
+    H --> I{"target effect above<br/>instrument resolution?"}
+    I -- no --> J["<b>refuse to measure</b><br/>a design that returns zero<br/>regardless of the truth"]
+    I -- yes --> K["spend the runs<br/><i>not in this build</i>"]
+    G --> L[["<b>verdict</b> — combines the above,<br/>and always states what it does not know"]]
+    D --> L
+    J --> L
+    K --> L
+```
+
+The two branches that terminate early — `CONDEMNED` and *refuse to measure* —
+are the point. Both are reached without executing a skill even once.
+
 ## Install
 
 ```sh
+git clone https://github.com/jhammant/skillrent.git
+cd skillrent
 npm link
 skillrent --version
 ```
+
+No install step fetches anything: there are no dependencies to fetch.
+
+### 60-second tour
+
+```sh
+# 1. What could my planned experiment even detect?
+skillrent power --tasks 11 --reps 1 --target-delta 0.012
+
+# 2. Can this skill's overhead ever repay itself?
+skillrent economics my-skill --p0 18/20 --rho 0.35
+
+# 3. What do the static signals say about everything installed?
+skillrent audit --all --repo ~/dev/my-project
+
+# 4. What do we actually know — and not know?
+skillrent verdict my-skill
+```
+
+Start with `power`. If your design can't express the effect you're chasing, the
+other three answers don't matter yet.
 
 ## Commands
 
@@ -292,6 +338,93 @@ src/cli.mjs         wiring
 ```
 
 Tests run with `node --test`.
+
+## Verify it yourself
+
+Don't take the numbers on trust — that would be a strange way to use a tool
+about not taking numbers on trust. Every headline claim is checkable in one
+command.
+
+**The reference p-value.** The published "null" rests on 10 tasks improving and
+3 regressing out of 565:
+
+```sh
+node -e "import('./src/stats.mjs').then(m=>console.log(m.mcnemarExact(10,3).p))"
+# 0.09228515625
+```
+
+Check it independently — it is an exact two-sided binomial on 13 discordant
+pairs, so `2·(C(13,0)+C(13,1)+C(13,2)+C(13,3))/2¹³ = 2·378/8192`. Not
+significant at any conventional threshold.
+
+**The impossibility boundary at its degenerate ends.** At `p₀ = 1` the ceiling
+is exactly 0, so any positive overhead is condemned. At `p₀ = 0` there is no
+ratio to compute, and the tool returns `null` rather than `Infinity`:
+
+```sh
+node -e "import('./src/economics.mjs').then(m=>{
+  console.log(m.maxSurvivableRho(1.0), m.isImpossible(1.0, 0.001));
+  console.log(m.maxSurvivableRho(0.0), m.isImpossible(0.0, 5.0));
+})"
+# 0 true
+# null false
+```
+
+**That the two benchmarks reconcile.** Normalized gain on each:
+
+```sh
+node -e "import('./src/stats.mjs').then(m=>{
+  console.log(m.normalizedGain(0.028, 0.763).estimate);  // 0.118
+  console.log(m.normalizedGain(0.166, 0.339).estimate);  // 0.251
+})"
+```
+
+## Defects an adversarial pass found
+
+The statistics were reviewed by an agent whose brief was to *break* them rather
+than to check them. It found six defects that would each have produced a
+confident false result. They are listed here because a measurement tool that
+hides its own history of being wrong is not making an honest offer.
+
+| defect | why it mattered |
+|---|---|
+| `requiredRuns` answered arithmetically impossible designs | the guard was `ψ ≤ δ²`; the real constraint is `ψ ≥ \|δ\|`. It returned "14 runs" printed **beneath its own [74, 192] interval** |
+| `normalizedGain` fabricated a finite interval where `g` is unbounded | fires exactly on the all-pass baselines this tool is built for, since `clopperPearson(50,50).ci.high === 1` exactly |
+| `mcnemarExact` treated `p₀` as fact | ignoring `p₀`'s error can only *narrow* `g`, so the bias runs one way — toward manufacturing "no effect" from "not measured" |
+| `minimumDetectableEffect` certified resolutions built on an unmeasured σ | absent sampling noise is **absent, not zero** |
+| `aaTest` certified dead pipelines | a constant scorer yields zero-width intervals that "contain zero" 100/100 times |
+| `maxSurvivableRho` disagreed with `isImpossible` | for 2,742 of 100,000 `p₀`, a skill sitting *exactly* at break-even read as above its own ceiling |
+
+All six are fixed and pinned by tests. The pattern generalises: if you have a
+module that computes a statistic, ask a fresh reviewer to break it, not to read
+it.
+
+## Sources
+
+The measured figures quoted throughout come from two public skill benchmarks and
+their released per-skill data — SWE-Skills-Bench (+1.2pp on an 89.8% baseline)
+and SkillsBench (+16.6pp on 33.9%). Every number this tool hard-codes is one of
+theirs; where they publish no figure, `skillrent` carries an ordinal rank and a
+`null`, rather than interpolating a plausible one.
+
+The break-even identity `Δ* = p₀·ρ` is just cost-per-success parity rearranged,
+and the reader is encouraged to re-derive it rather than trust it: a skill that
+multiplies token cost by `(1+ρ)` must multiply successes by at least `(1+ρ)` to
+cost the same per success, which needs `p₀(1+ρ) ≤ p₀+Δ`.
+
+## Contributing
+
+Issues and PRs welcome. Two house rules, both load-bearing:
+
+1. **No function returns a bare point estimate.** If it cannot carry an
+   interval, it returns `null` and a `reason` string saying why.
+2. **Never invent a number.** If a quantity is not derivable from the data
+   supplied, it is reported as unmeasured with the command that would measure
+   it. A plausible substitute is the exact failure this tool exists to detect.
+
+```sh
+npm test    # 129 tests, node --test, no network
+```
 
 ## License
 
